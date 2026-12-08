@@ -22,6 +22,18 @@ def paid_events(div: pd.DataFrame) -> pd.DataFrame:
     return div[div["ex_date"].notna() & (div["dps"] > 0)].sort_values("ex_date")
 
 
+def dividend_gap_flag(div: pd.DataFrame, end) -> bool:
+    """是否处于分红空窗期：截至 end，最近一次除息已超过 365 天（TTM 股息率可能被低估），
+    且此前一年（365–730 天前）仍有除息记录（公司此前保持年度分红，大概率只是尚未除息）。
+    超过两年没有任何除息记录时不视为空窗期，按真实数据触发信号。"""
+    ex = paid_events(div)["ex_date"]
+    ex = ex[ex <= pd.Timestamp(end)]
+    if ex.empty:
+        return False
+    age = (pd.Timestamp(end) - ex).dt.days
+    return bool((age > 365).all() and ((age > 365) & (age <= 730)).any())
+
+
 def ttm_dps_series(dates: pd.DatetimeIndex, div: pd.DataFrame) -> np.ndarray:
     """每个交易日过去 365 天内除息的每股分红合计。"""
     out = np.zeros(len(dates))
@@ -43,10 +55,16 @@ def annual_dividends(div: pd.DataFrame) -> list[dict]:
     """按财年（报告期所属年度）汇总每股分红、年报每股收益和支付率。"""
     if div.empty:
         return []
-    plans = valid_plans(div)
+    # 同一报告期可能有多条记录（如方案调整前后重新披露），按报告期稳定排序后只保留最新一条，
+    # 避免分红被重复累加；EPS 同样取最新披露值
+    plans = valid_plans(div).sort_values("report_date", kind="stable").drop_duplicates(
+        subset=["report_date"], keep="last"
+    )
     dps = plans.groupby(plans["report_date"].dt.year)["dps"].sum()
-    annual = div[div["report_date"].dt.month == 12].dropna(subset=["report_date"])
-    eps = annual.groupby(annual["report_date"].dt.year)["eps"].first()
+    annual = div[div["report_date"].dt.month == 12].dropna(subset=["report_date"]).sort_values(
+        "report_date", kind="stable"
+    )
+    eps = annual.groupby(annual["report_date"].dt.year)["eps"].last()
     years = sorted(set(dps.index) | set(annual["report_date"].dt.year))
     rows = []
     for y in years:
@@ -191,6 +209,7 @@ def compute(val: pd.DataFrame, div: pd.DataFrame, history_years: int, cut_ratio:
         "payout": _num(latest_row["payout"]) if latest_row else None,
         "dps_cagr": _num(dps_cagr(rows)),
         "dividend_cut": dividend_cut(rows, cut_ratio),
+        "dividend_gap": dividend_gap_flag(div, end),
         "latest_year": latest_year,
         "change_1y": _num(close[-1] / close[max(0, len(close) - 245)] - 1),
     }

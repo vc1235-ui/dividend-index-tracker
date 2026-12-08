@@ -60,6 +60,7 @@ def daily_signals(val: pd.DataFrame, div: pd.DataFrame, rules: dict, history_yea
                                       if cur_pe and cur_pe > 0 else None, 1),
             **annual_cache[visible],
         }
+        m["dividend_gap"] = indicators.dividend_gap_flag(div, t)  # 空窗期口径与实盘一致
         m["score"] = signals.score(m)["total"]
         out.append((t.strftime("%Y-%m-%d"), signals.evaluate(m, rules)[0], m["score"], m["yield"] or 0.0))
     return pd.DataFrame(out, columns=["date", "signal", "score", "yield"])

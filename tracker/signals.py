@@ -42,10 +42,13 @@ def evaluate(m: dict, rules: dict) -> tuple[str, list[str], bool]:
     y, ypct, pe, pe_pct = m.get("yield"), m.get("yield_pct"), m.get("pe"), m.get("pe_pct")
 
     sell = []
+    gap = m.get("dividend_gap")  # 分红空窗期：TTM 股息率可能被低估，不作为卖出依据
     if y is not None and y <= s["max_yield"]:
-        sell.append(f"股息率 {y:.2%} ≤ {s['max_yield']:.0%}")
+        if not gap:
+            sell.append(f"股息率 {y:.2%} ≤ {s['max_yield']:.0%}")
     if ypct is not None and ypct <= s["max_yield_percentile"]:
-        sell.append(f"股息率处于近年 {ypct:.1f}% 分位（≤{s['max_yield_percentile']}%，估值偏高）")
+        if not gap:
+            sell.append(f"股息率处于近年 {ypct:.1f}% 分位（≤{s['max_yield_percentile']}%，估值偏高）")
     if pe is not None and pe <= 0:
         sell.append("PE(TTM) 为负，公司亏损")
     if m.get("dividend_cut"):
@@ -53,7 +56,7 @@ def evaluate(m: dict, rules: dict) -> tuple[str, list[str], bool]:
 
     quality = (
         (m.get("years") or 0) >= q["min_consecutive_years"]
-        and (pe is None or pe > 0)
+        and pe is not None and pe > 0  # PE 数据缺失时不视为通过（README 规则为 PE > 0）
         and (m.get("payout") is None or m["payout"] <= q["max_payout_ratio"])
         and m["score"] >= q["min_score"]
     )
@@ -82,6 +85,8 @@ def evaluate(m: dict, rules: dict) -> tuple[str, list[str], bool]:
         reasons.append(f"股息率分位 {ypct:.1f}% 未达 {b['min_yield_percentile']}%")
     elif pe_pct is not None and pe_pct > b["max_pe_percentile"]:
         reasons.append(f"PE 分位 {pe_pct:.0f}% 偏高")
+    if gap and (y is not None and y <= s["max_yield"] or ypct is not None and ypct <= s["max_yield_percentile"]):
+        reasons.append("分红空窗期：距上次除息已超一年，股息率可能被低估，暂不作为卖出依据")
     return HOLD, reasons, quality
 
 

@@ -90,6 +90,44 @@ def test_hold_when_not_cheap():
     assert sig == signals.HOLD and "分位" in reasons[0]
 
 
+def test_missing_pe_blocks_buy():
+    """PE 数据缺失（如估值接口降级）时不得通过质量筛选、不得触发买入。"""
+    sig, _, quality = signals.evaluate(base_metrics(pe=None, pe_pct=None), RULES)
+    assert sig == signals.HOLD and not quality
+
+
+def test_dividend_gap_suppresses_yield_sell():
+    """分红空窗期（上次除息超一年、此前两年内有除息）时，股息率类卖出条件不触发。"""
+    # 2024-06-20 除息 0.30，到 2025-08-01 已超 365 天且 730 天内
+    div = div_df([
+        ("2022-12-31", "2023-06-20", 0.44, 1.0, "实施分配"),
+        ("2023-12-31", "2024-06-20", 0.30, 1.0, "实施分配"),
+    ])
+    end = pd.Timestamp("2025-08-01")
+    assert indicators.dividend_gap_flag(div, end)
+    # 超过两年无除息：不视为空窗期
+    assert not indicators.dividend_gap_flag(div, pd.Timestamp("2026-08-01"))
+    m = base_metrics(**{"yield": 0.025, "yield_pct": 10, "dividend_gap": True})
+    sig, reasons, _ = signals.evaluate(m, RULES)
+    assert sig == signals.HOLD
+    assert any("空窗期" in r for r in reasons)
+    # 非股息率的卖出条件不受空窗期影响
+    m2 = base_metrics(**{"pe": -3.0, "pe_pct": None, "dividend_gap": True})
+    assert signals.evaluate(m2, RULES)[0] == signals.SELL
+
+
+def test_annual_eps_takes_latest_disclosure():
+    """同一报告期多条记录时，分红与 EPS 均取最新披露的一条，不重复累加。"""
+    div = div_df([
+        ("2023-12-31", "2024-06-01", 0.50, 2.0, "实施分配"),
+        ("2023-12-31", "2024-06-01", 0.50, 2.5, "实施分配"),  # 调整后重新披露
+    ])
+    rows = indicators.annual_dividends(div)
+    r = next(r for r in rows if r["year"] == 2023)
+    assert r["dps"] == pytest.approx(0.50)
+    assert r["payout"] == pytest.approx(0.50 / 2.5)
+
+
 def test_score_bounds():
     hi = signals.score(base_metrics(**{"yield": 0.1, "yield_pct": 100, "pe_pct": 0, "dps_cagr": 0.2}))["total"]
     lo = signals.score({"yield": 0.0, "years": 0, "payout": 1.2, "yield_pct": 0, "pe_pct": 100, "dps_cagr": -0.3})["total"]
